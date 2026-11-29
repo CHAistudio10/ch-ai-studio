@@ -32,14 +32,18 @@ function normalizePromptFences(raw) {
   out = out.replace(/```([a-zA-Z0-9_-]*)[ \t]*\r?\n([\s\S]*?)```/g, (full, lang, body) => {
     const l = (lang || "").toLowerCase();
     if (l !== "" && l !== "text" && l !== "prompt" && l !== "txt" && l !== "plaintext") return full;
-    const trimmed = body.trim();
-    if (!trimmed) return full;
-    if (l === "" && /^(import |export |const |let |var |function |class |def |<!DOCTYPE|<html|<div|<script|npm |git |cd |curl |\{|\[)/i.test(trimmed)) return full;
-    return "<ch-prompt>\n" + trimmed + "\n</ch-prompt>";
+    const t = body.trim();
+    if (!t) return full;
+    if (l === "" && /^(import |export |const |let |var |function |class |def |<!DOCTYPE|<html|<div|<script|npm |git |cd |curl |\{|\[)/i.test(t)) return full;
+    return "<ch-prompt>\n" + t + "\n</ch-prompt>";
   });
-  out = out.replace(/^(?:>\s*)?(?:\*\*|__)?Prompt\s*:(?:\*\*|__)?\s*[*_"“]+([\s\S]+?)[*_"”]+\s*$/gim, (_, body) => {
-    const clean = body.replace(/^>+\s*/gm, "").trim();
-    return clean ? "<ch-prompt>\n" + clean + "\n</ch-prompt>" : _;
+  out = out.replace(/^(?:>\s*)+[*_]{0,2}Prompt(?:\s*\d+)?\s*:[*_]{0,2}\s*(.+)$/gim, (_, rest) => {
+    const clean = rest.replace(/^[*_"“\s]+|[*_"”\s]+$/g, "").trim();
+    return clean.length >= 12 ? "<ch-prompt>\n" + clean + "\n</ch-prompt>" : _;
+  });
+  out = out.replace(/^[*_]{2}Prompt(?:\s*\d+)?\s*:[*_]{2}\s*(.+)$/gim, (_, rest) => {
+    const clean = rest.replace(/^[*_"“\s]+|[*_"”\s]+$/g, "").trim();
+    return clean.length >= 12 ? "<ch-prompt>\n" + clean + "\n</ch-prompt>" : _;
   });
   return out;
 }
