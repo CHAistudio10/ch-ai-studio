@@ -3,7 +3,7 @@ export const CLOSE_PROMPT_TAG = "</ch-prompt>";
 
 export const CH_PROMPT_CONTRACT = [
   "ATURAN KHUSUS OUTPUT PROMPT (WAJIB DIPATUHI):",
-  "1. Jika pengguna meminta dibuatkan PROMPT siap pakai (Prompt Gemini, prompt gambar, prompt video AI, prompt karakter, storytelling, iklan/promosi, atau instruksi coding AI), bungkus HANYA teks prompt finalnya di dalam tag:",
+  "1. Jika pengguna meminta dibuatkan PROMPT siap pakai (Prompt Gemini, prompt gambar, prompt video AI, prompt karakter, storytelling, iklan/promosi, atau instruksi coding AI), JANGAN gunakan ```text atau ``` untuk prompt; WAJIB bungkus HANYA teks prompt finalnya di dalam tag:",
   "<ch-prompt>",
   "[isi prompt siap pakai di sini]",
   "</ch-prompt>",
@@ -26,9 +26,20 @@ export function stripTrailingPartialTag(text) {
   return (OPEN_PROMPT_TAG.startsWith(tail) || CLOSE_PROMPT_TAG.startsWith(tail)) ? text.slice(0, idx) : text;
 }
 
+function normalizePromptFences(raw) {
+  return String(raw || "").replace(/```([a-zA-Z0-9_-]*)[ \t]*\r?\n([\s\S]*?)```/g, (full, lang, body) => {
+    const l = (lang || "").toLowerCase();
+    if (l !== "" && l !== "text" && l !== "prompt" && l !== "txt" && l !== "plaintext") return full;
+    const trimmed = body.trim();
+    if (!trimmed) return full;
+    if (l === "" && /^(import |export |const |let |var |function |class |def |<!DOCTYPE|<html|<div|<script|npm |git |cd |curl |\{|\[)/i.test(trimmed)) return full;
+    return "<ch-prompt>\n" + trimmed + "\n</ch-prompt>";
+  });
+}
 export function parseChatSegments(content = "", metadata = null, options = { isStreaming: false }) {
   if (!content || typeof content !== "string") return [{ type: "text", content: "" }];
   const isStreaming = Boolean(options && options.isStreaming);
+  if (!isStreaming) content = normalizePromptFences(content);
   const lower = content.toLowerCase();
   const hasOpen = lower.includes(OPEN_PROMPT_TAG);
   if (!hasOpen && metadata && metadata.responseType === "prompt" && !isStreaming) {

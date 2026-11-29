@@ -1142,10 +1142,21 @@ function stripTrailingPartialPromptTag(text) {
   return (openTag.startsWith(tail) || closeTag.startsWith(tail)) ? text.slice(0, idx) : text;
 }
 
+function normalizePromptFences(raw) {
+  return String(raw || "").replace(/```([a-zA-Z0-9_-]*)[ \t]*\r?\n([\s\S]*?)```/g, (full, lang, body) => {
+    const l = (lang || "").toLowerCase();
+    if (l !== "" && l !== "text" && l !== "prompt" && l !== "txt" && l !== "plaintext") return full;
+    const trimmed = body.trim();
+    if (!trimmed) return full;
+    if (l === "" && /^(import |export |const |let |var |function |class |def |<!DOCTYPE|<html|<div|<script|npm |git |cd |curl |\{|\[)/i.test(trimmed)) return full;
+    return "<ch-prompt>\n" + trimmed + "\n</ch-prompt>";
+  });
+}
 function parseChChatSegments(content = "", metadata = null, options = { isStreaming: false }) {
   if (!content || typeof content !== "string") return [{ type: "text", content: "" }];
   const openTag = "<ch-prompt>", closeTag = "</ch-prompt>";
   const isStreaming = Boolean(options && options.isStreaming);
+  if (!isStreaming) content = normalizePromptFences(content);
   const lower = content.toLowerCase();
   const hasOpen = lower.includes(openTag);
   if (!hasOpen && metadata && metadata.responseType === "prompt" && !isStreaming) {
