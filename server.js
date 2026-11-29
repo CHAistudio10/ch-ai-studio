@@ -667,10 +667,11 @@ app.post("/api/chat", async (req, res) => {
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
+            signal: AbortSignal.timeout(8000),
             body: JSON.stringify({
               systemInstruction: { parts: [{ text: systemText }] },
               contents,
-              generationConfig: { maxOutputTokens: 2048 }
+              generationConfig: { maxOutputTokens: 1536 }
             })
           }
         );
