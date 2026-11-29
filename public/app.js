@@ -1143,7 +1143,8 @@ function stripTrailingPartialPromptTag(text) {
 }
 
 function normalizePromptFences(raw) {
-  return String(raw || "").replace(/```([a-zA-Z0-9_-]*)[ \t]*\r?\n([\s\S]*?)```/g, (full, lang, body) => {
+  let out = String(raw || "");
+  out = out.replace(/```([a-zA-Z0-9_-]*)[ \t]*\r?\n([\s\S]*?)```/g, (full, lang, body) => {
     const l = (lang || "").toLowerCase();
     if (l !== "" && l !== "text" && l !== "prompt" && l !== "txt" && l !== "plaintext") return full;
     const trimmed = body.trim();
@@ -1151,7 +1152,13 @@ function normalizePromptFences(raw) {
     if (l === "" && /^(import |export |const |let |var |function |class |def |<!DOCTYPE|<html|<div|<script|npm |git |cd |curl |\{|\[)/i.test(trimmed)) return full;
     return "<ch-prompt>\n" + trimmed + "\n</ch-prompt>";
   });
+  out = out.replace(/^(?:>\s*)?(?:\*\*|__)?Prompt\s*:(?:\*\*|__)?\s*[*_"“]+([\s\S]+?)[*_"”]+\s*$/gim, (_, body) => {
+    const clean = body.replace(/^>+\s*/gm, "").trim();
+    return clean ? "<ch-prompt>\n" + clean + "\n</ch-prompt>" : _;
+  });
+  return out;
 }
+
 function parseChChatSegments(content = "", metadata = null, options = { isStreaming: false }) {
   if (!content || typeof content !== "string") return [{ type: "text", content: "" }];
   const openTag = "<ch-prompt>", closeTag = "</ch-prompt>";

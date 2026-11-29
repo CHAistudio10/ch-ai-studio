@@ -9,7 +9,8 @@ export const CH_PROMPT_CONTRACT = [
   "</ch-prompt>",
   "2. JANGAN membungkus jawaban biasa, penjelasan, saran, diskusi, analisis, tutorial, percakapan santai, maupun kode program (JS, HTML, CSS, Python, dll.) ke dalam tag <ch-prompt>.",
   "3. Jika jawaban panjang (ada penjelasan sebelum/sesudah prompt), taruh penjelasan di luar tag dan masukkan HANYA teks prompt ke dalam <ch-prompt>.",
-  "4. Di dalam <ch-prompt>, jangan tulis judul seperti \"Berikut promptnya:\" atau tanda kutip pembuka/penutup—tulis murni teks prompt siap pakai."
+  "4. Di dalam <ch-prompt>, jangan tulis judul seperti \"Berikut promptnya:\" atau tanda kutip pembuka/penutup—tulis murni teks prompt siap pakai.",
+  "CONTOH FORMAT WAJIB: <ch-prompt>Cinematic wide shot of futuristic Jakarta at night, 8k</ch-prompt>"
 ].join("\n");
 
 export function classifyResponseMetadata(rawText = "") {
@@ -27,7 +28,8 @@ export function stripTrailingPartialTag(text) {
 }
 
 function normalizePromptFences(raw) {
-  return String(raw || "").replace(/```([a-zA-Z0-9_-]*)[ \t]*\r?\n([\s\S]*?)```/g, (full, lang, body) => {
+  let out = String(raw || "");
+  out = out.replace(/```([a-zA-Z0-9_-]*)[ \t]*\r?\n([\s\S]*?)```/g, (full, lang, body) => {
     const l = (lang || "").toLowerCase();
     if (l !== "" && l !== "text" && l !== "prompt" && l !== "txt" && l !== "plaintext") return full;
     const trimmed = body.trim();
@@ -35,7 +37,13 @@ function normalizePromptFences(raw) {
     if (l === "" && /^(import |export |const |let |var |function |class |def |<!DOCTYPE|<html|<div|<script|npm |git |cd |curl |\{|\[)/i.test(trimmed)) return full;
     return "<ch-prompt>\n" + trimmed + "\n</ch-prompt>";
   });
+  out = out.replace(/^(?:>\s*)?(?:\*\*|__)?Prompt\s*:(?:\*\*|__)?\s*[*_"“]+([\s\S]+?)[*_"”]+\s*$/gim, (_, body) => {
+    const clean = body.replace(/^>+\s*/gm, "").trim();
+    return clean ? "<ch-prompt>\n" + clean + "\n</ch-prompt>" : _;
+  });
+  return out;
 }
+
 export function parseChatSegments(content = "", metadata = null, options = { isStreaming: false }) {
   if (!content || typeof content !== "string") return [{ type: "text", content: "" }];
   const isStreaming = Boolean(options && options.isStreaming);
