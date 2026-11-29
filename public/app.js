@@ -52,30 +52,11 @@ function save() {
 }
 
 function renderCredits() {
-  const num = Math.max(0, Number(state.credits || 0));
   const a = document.getElementById("topCredits");
   const b = document.getElementById("sideCredits");
-  if (a) a.textContent = String(num);
-  if (b) b.textContent = String(num);
 
-  const walletVal = document.querySelector(".v6-wallet-value");
-  if (walletVal) walletVal.textContent = String(num);
-
-  const profMain = document.getElementById("ch-profile-credits");
-  if (profMain) profMain.textContent = String(num);
-
-  document.querySelectorAll("#v6ProfileCredits, .v6-profile-credits, #credits, #creditCount, #creditBalance").forEach((el) => {
-    el.textContent = String(num);
-  });
-}
-
-async function getFreshClerkToken(forceRefresh = false) {
-  if (!window.Clerk?.session) return null;
-  try {
-    return await window.Clerk.session.getToken(forceRefresh ? { skipCache: true } : undefined);
-  } catch {
-    return null;
-  }
+  if (a) a.textContent = state.credits;
+  if (b) b.textContent = state.credits;
 }
 
 async function syncCredits() {
@@ -92,97 +73,57 @@ async function syncCredits() {
   if (KEY !== accountKey) {
     const saved = JSON.parse(localStorage.getItem(accountKey) || "null");
     KEY = accountKey;
-    state.credits = 0;
     state.assets = Array.isArray(saved?.assets) ? saved.assets : [];
     state.projects = Array.isArray(saved?.projects) ? saved.projects : [];
     state.mode = saved?.mode || "image";
-    renderCredits();
     renderRecent();
     renderAssets();
     renderProjects();
   }
 
   try {
-    let token = await getFreshClerkToken(false);
+    const token = await Clerk.session?.getToken();
     if (!token) return;
 
-    let response = await fetch("/api/credits", {
-      headers: {
-        "Accept": "application/json",
-        "Authorization": "Bearer " + token
-      }
+    const response = await fetch("/api/credits", {
+      headers: { Authorization: "Bearer " + token }
     });
 
-    if (response.status === 401) {
-      token = await getFreshClerkToken(true);
-      if (token) {
-        response = await fetch("/api/credits", {
-          headers: {
-            "Accept": "application/json",
-            "Authorization": "Bearer " + token
-          }
-        });
-      }
-    }
-
-    if (!response.ok) {
-      console.warn("Sync credits HTTP:", response.status);
-      return;
-    }
+    if (!response.ok) return;
 
     const data = await response.json();
-    state.credits = Number(data.credits ?? 0);
+    state.credits = Number(data.credits || 0);
     localStorage.setItem(KEY, JSON.stringify(state));
     renderCredits();
   } catch (error) {
     console.error("Sync credits:", error);
   }
 }
-window.syncCredits = syncCredits;
-window.renderCredits = renderCredits;
-setTimeout(() => { if (typeof syncCredits === "function") syncCredits(); }, 1500);
-setTimeout(() => { if (typeof syncCredits === "function") syncCredits(); }, 4000);
 
 async function useCredit(cost) {
   if (!window.Clerk?.user) return false;
 
-  let token = await getFreshClerkToken(false);
+  const token = await Clerk.session?.getToken();
   if (!token) return false;
 
-  let response = await fetch("/api/use-credit", {
+  const response = await fetch("/api/use-credit", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      "Authorization": "Bearer " + token
+      Authorization: "Bearer " + token
     },
     body: JSON.stringify({ cost })
   });
 
-  if (response.status === 401) {
-    token = await getFreshClerkToken(true);
-    if (token) {
-      response = await fetch("/api/use-credit", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": "Bearer " + token
-        },
-        body: JSON.stringify({ cost })
-      });
-    }
-  }
-
-  const data = await response.json().catch(() => ({}));
+  const data = await response.json();
 
   if (!response.ok || !data.success) {
-    if (typeof data.credits === "number") {
-      state.credits = Number(data.credits);
-      renderCredits();
-    }
+    state.credits = Number(data.credits || 0);
+    renderCredits();
     return false;
   }
 
-  state.credits = Number(data.credits ?? 0);
+  state.credits = Number(data.credits);
   renderCredits();
   localStorage.setItem(KEY, JSON.stringify(state));
   return true;
@@ -1180,151 +1121,157 @@ async function logoutCH() {
 }
 /* CH CHAT AI */
 let chChatMessages = [];
-let chChatSending = false;
+let chPromptStore = [];
 
-function newChat() {
-  if (chChatSending) return;
-  chChatMessages = [];
-  renderChatMessages();
+function ensureChPromptStyles() {
+  if (typeof document === "undefined" || document.getElementById("ch-prompt-copy-styles")) return;
+  const st = document.createElement("style");
+  st.id = "ch-prompt-copy-styles";
+  st.textContent = ".ch-prompt-card{margin:10px 0;border-radius:12px;border:1px solid rgba(6,182,212,.35);background:#090B12;box-shadow:0 0 18px rgba(6,182,212,.08);overflow:hidden}.ch-prompt-header{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border-bottom:1px solid rgba(255,255,255,.08);background:rgba(255,255,255,.02)}.ch-prompt-badge{font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#22d3ee;user-select:none}.ch-prompt-copy-btn{display:inline-flex;align-items:center;gap:6px;padding:5px 11px;border-radius:8px;font-size:12px;font-weight:600;color:#fff;background:linear-gradient(135deg,#2563eb,#06b6d4);border:1px solid rgba(34,211,238,.35);cursor:pointer;transition:all .2s ease}.ch-prompt-copy-btn:hover{filter:brightness(1.1)}.ch-prompt-copy-btn.copied{background:rgba(16,185,129,.2);color:#6ee7b7;border-color:rgba(16,185,129,.45)}.ch-prompt-body{padding:12px;font-size:13px;line-height:1.6;color:#f1f5f9;white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;user-select:text}";
+  document.head.appendChild(st);
 }
 
-function escapeChatHtml(t) {
-  return String(t || "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+function newChat() { chChatMessages = []; chPromptStore = []; renderChatMessages(); }
+function escapeChatHtml(t) { return String(t || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+
+function stripTrailingPartialPromptTag(text) {
+  const openTag = "<ch-prompt>", closeTag = "</ch-prompt>";
+  const idx = text.lastIndexOf("<");
+  if (idx === -1) return text;
+  const tail = text.slice(idx).toLowerCase();
+  return (openTag.startsWith(tail) || closeTag.startsWith(tail)) ? text.slice(0, idx) : text;
 }
 
-function copyChatReply(idx, btnEl) {
-  const item = chChatMessages[idx];
-  if (!item || !item.content) return;
-  const raw = String(item.content);
-  const done = () => {
-    if (!btnEl) return;
-    const prev = btnEl.textContent;
-    btnEl.textContent = "Tersalin ✓";
-    btnEl.classList.add("is-copied");
-    setTimeout(() => {
-      btnEl.textContent = prev || "Salin";
-      btnEl.classList.remove("is-copied");
-    }, 1800);
-  };
-  if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(raw).then(done).catch(() => {
-      const ta = document.createElement("textarea");
-      ta.value = raw;
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand("copy");
-      ta.remove();
-      done();
-    });
-  } else {
-    const ta = document.createElement("textarea");
-    ta.value = raw;
-    document.body.appendChild(ta);
-    ta.select();
-    document.execCommand("copy");
-    ta.remove();
-    done();
+function parseChChatSegments(content = "", metadata = null, options = { isStreaming: false }) {
+  if (!content || typeof content !== "string") return [{ type: "text", content: "" }];
+  const openTag = "<ch-prompt>", closeTag = "</ch-prompt>";
+  const isStreaming = Boolean(options && options.isStreaming);
+  const lower = content.toLowerCase();
+  const hasOpen = lower.includes(openTag);
+  if (!hasOpen && metadata && metadata.responseType === "prompt" && !isStreaming) {
+    return [{ type: "prompt", content: content.trim(), isComplete: true }];
   }
+  if (!hasOpen) return [{ type: "text", content: isStreaming ? stripTrailingPartialPromptTag(content) : content }];
+  const segments = [];
+  let cursor = 0;
+  while (cursor < content.length) {
+    const startIdx = lower.indexOf(openTag, cursor);
+    if (startIdx === -1) {
+      const rem = isStreaming ? stripTrailingPartialPromptTag(content.slice(cursor)) : content.slice(cursor);
+      if (rem.trim()) segments.push({ type: "text", content: rem });
+      break;
+    }
+    if (startIdx > cursor) {
+      const before = content.slice(cursor, startIdx);
+      if (before.trim()) segments.push({ type: "text", content: before });
+    }
+    const pStart = startIdx + openTag.length;
+    const endIdx = lower.indexOf(closeTag, pStart);
+    if (endIdx === -1) {
+      if (isStreaming) segments.push({ type: "prompt-pending", content: "" });
+      else {
+        const cut = stripTrailingPartialPromptTag(content.slice(pStart)).trim();
+        if (cut) segments.push({ type: "text", content: cut });
+      }
+      break;
+    }
+    const clean = content.slice(pStart, endIdx).trim();
+    if (clean) segments.push({ type: "prompt", content: clean, isComplete: true });
+    cursor = endIdx + closeTag.length;
+  }
+  return segments.length ? segments : [{ type: "text", content: "" }];
+}
+
+async function copyChPromptByIndex(idx, btnEl) {
+  const cleanText = String(chPromptStore[idx] || "").trim();
+  if (!cleanText) return;
+  try {
+    if (navigator.clipboard && window.isSecureContext) await navigator.clipboard.writeText(cleanText);
+    else {
+      const ta = document.createElement("textarea");
+      ta.value = cleanText; ta.style.position = "fixed"; ta.style.opacity = "0";
+      document.body.appendChild(ta); ta.focus(); ta.select();
+      document.execCommand("copy"); document.body.removeChild(ta);
+    }
+    if (typeof showToast === "function") showToast("Prompt berhasil disalin");
+    if (btnEl) {
+      btnEl.classList.add("copied");
+      btnEl.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3"><polyline points="20 6 9 17 4 12"></polyline></svg><span>Prompt berhasil disalin</span>';
+      clearTimeout(btnEl._copyTimer);
+      btnEl._copyTimer = setTimeout(() => {
+        btnEl.classList.remove("copied");
+        btnEl.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg><span>Salin Prompt</span>';
+      }, 2500);
+    }
+  } catch (err) { console.error("Gagal menyalin prompt:", err); }
+}
+
+function renderAssistantMessageBody(m) {
+  const segments = parseChChatSegments(m.content, { responseType: m.responseType || "text" }, { isStreaming: Boolean(m.isStreaming) });
+  return segments.map(seg => {
+    if (seg.type === "prompt") {
+      const idx = chPromptStore.length;
+      chPromptStore.push(seg.content);
+      return '<div class="ch-prompt-card"><div class="ch-prompt-header"><span class="ch-prompt-badge">AI Prompt Siap Pakai</span><button type="button" class="ch-prompt-copy-btn" onclick="copyChPromptByIndex(' + idx + ', this)"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg><span>Salin Prompt</span></button></div><div class="ch-prompt-body">' + escapeChatHtml(seg.content) + '</div></div>';
+    }
+    if (seg.type === "prompt-pending") return '<div style="opacity:.7;font-size:12px;margin-top:6px;">Menyusun prompt...</div>';
+    return escapeChatHtml(seg.content).replace(/\n/g, "<br>");
+  }).join("");
 }
 
 function renderChatMessages() {
+  ensureChPromptStyles();
   const b = document.getElementById("chatMessages");
   if (!b) return;
+  chPromptStore = [];
   if (!chChatMessages.length) {
-    b.innerHTML = `<div class="chat-empty"><div class="chat-logo">CH</div><h3>Halo, gue CH Chat AI 👋</h3><p>Tanya apa aja. Mau serius, santai, cari ide, atau sekadar ngobrol.</p></div>`;
+    b.innerHTML = '<div class="chat-empty"><div class="chat-logo">CH</div><h3>Halo, gue CH Chat AI 👋</h3><p>Tanya apa aja. Mau serius, santai, cari ide, atau sekadar ngobrol.</p></div>';
     return;
   }
-  b.innerHTML = chChatMessages
-    .map((m, idx) => {
-      const isUser = m.role === "user";
-      if (m.loading) {
-        return `<div class="chat-bubble ai is-loading"><div class="chat-name">CH Chat AI</div><div class="chat-text chat-typing"><span></span><span></span><span></span> <em>Sedang berpikir...</em></div></div>`;
-      }
-      const errClass = m.isError ? " is-error" : "";
-      const copyBtnHtml = !isUser && !m.isError
-        ? `<div class="chat-bubble-actions"><button type="button" class="chat-copy-btn" onclick="copyChatReply(${idx}, this)">Salin</button></div>`
-        : "";
-      return `<div class="chat-bubble ${isUser ? "user" : "ai"}${errClass}"><div class="chat-name">${isUser ? "Kamu" : "CH Chat AI"}</div><div class="chat-text">${escapeChatHtml(m.content).replace(/\n/g, "<br>")}</div>${copyBtnHtml}</div>`;
-    })
-    .join("");
+  b.innerHTML = chChatMessages.map(m => {
+    const isUser = m.role === "user";
+    const bodyHtml = isUser ? escapeChatHtml(m.content).replace(/\n/g, "<br>") : renderAssistantMessageBody(m);
+    return '<div class="chat-bubble ' + (isUser ? "user" : "ai") + '"><div class="chat-name">' + (isUser ? "Kamu" : "CH Chat AI") + '</div><div class="chat-text">' + bodyHtml + '</div></div>';
+  }).join("");
   b.scrollTop = b.scrollHeight;
 }
 
 async function sendChatMessage() {
-  if (chChatSending) return;
   const input = document.getElementById("chatInput");
   if (!input) return;
   const text = input.value.trim();
   if (!text) return;
-
-  chChatSending = true;
   input.value = "";
-  input.style.height = "";
-
-  // Simpan pesan user ke riwayat percakapan (tanpa potongan kredit)
   chChatMessages.push({ role: "user", content: text });
-  const contextPayload = chChatMessages
-    .filter(m => !m.isError && !m.loading && (m.role === "user" || m.role === "assistant"))
-    .map(m => ({ role: m.role, content: m.content }));
-
-  chChatMessages.push({ role: "assistant", content: "", loading: true });
   renderChatMessages();
-
   const btn = document.getElementById("chatSend");
   if (btn) btn.disabled = true;
-
+  chChatMessages.push({ role: "assistant", content: "Sedang mikir...", isStreaming: true });
+  renderChatMessages();
   try {
-    const res = await fetch("/api/chat", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ messages: contextPayload })
-    });
-    const data = await res.json().catch(() => ({}));
+    const res = await fetch("/api/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ messages: chChatMessages.slice(0, -1) }) });
+    const data = await res.json();
     chChatMessages.pop();
-    if (!res.ok || !data.reply) {
-      throw new Error(data.error || "Gagal menghubungi CH Chat AI (" + res.status + ")");
-    }
-    chChatMessages.push({ role: "assistant", content: data.reply });
+    if (!res.ok) throw new Error(data.error || "Gagal menghubungi CH Chat AI");
+    chChatMessages.push({ role: "assistant", content: data.reply || "Maaf, belum ada jawaban.", responseType: data.responseType || "text" });
   } catch (err) {
-    if (chChatMessages.length && chChatMessages[chChatMessages.length - 1].loading) {
-      chChatMessages.pop();
-    }
-    const errMsg = err?.message || "Maaf, CH Chat AI sedang mengalami kendala. Coba lagi ya.";
-    chChatMessages.push({ role: "assistant", content: "⚠️ " + errMsg, isError: true });
+    chChatMessages.pop();
+    chChatMessages.push({ role: "assistant", content: "Maaf, CH Chat AI sedang mengalami kendala. Coba lagi ya.", responseType: "text" });
     console.error("CH CHAT ERROR:", err);
   } finally {
-    chChatSending = false;
     if (btn) btn.disabled = false;
     renderChatMessages();
-    input.focus();
   }
 }
 
 document.addEventListener("DOMContentLoaded", () => {
   const form = document.getElementById("chatForm");
   const input = document.getElementById("chatInput");
-  if (form && !form.dataset.chatBound) {
-    form.dataset.chatBound = "1";
-    form.addEventListener("submit", e => {
-      e.preventDefault();
-      sendChatMessage();
-    });
-  }
-  if (input && !input.dataset.chatBound) {
-    input.dataset.chatBound = "1";
-    input.addEventListener("keydown", e => {
-      if (e.key === "Enter" && !e.shiftKey) {
-        e.preventDefault();
-        sendChatMessage();
-      }
-    });
-  }
+  if (form) form.addEventListener("submit", e => { e.preventDefault(); sendChatMessage(); });
+  if (input) input.addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendChatMessage(); } });
   renderChatMessages();
 });
+
 
 // ===== CH JEDAG JEDUG AI: MEDIA PICKER =====
 (() => {

@@ -1,11 +1,10 @@
-import { registerAffiliateStoryboardRoute } from "./api/affiliate-tiktok/storyboard.js";
-import { registerAffiliateRenderRoute } from "./api/affiliate-tiktok/render.js";
 import crypto from "crypto";
 import "dotenv/config";
 import express from "express";
 import cors from "cors";
 import { createClient } from "@supabase/supabase-js";
 import { verifyToken } from "@clerk/backend";
+import { CH_PROMPT_CONTRACT, classifyResponseMetadata, parseChatSegments } from "./utils/parseChatSegments.js";
 
 const supabase = process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY ? createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY) : null;
 
@@ -14,24 +13,19 @@ async function getClerkUserId(req) {
   if (!authHeader.startsWith("Bearer ")) return null;
   const token = authHeader.slice(7);
   try {
-    const payload = await verifyToken(token, { secretKey: process.env.CLERK_SECRET_KEY, clockSkewInMs: 60000 });
+    const payload = await verifyToken(token, { secretKey: process.env.CLERK_SECRET_KEY });
     return payload.sub || null;
   } catch (error) {
-    if (process.env.VERCEL) console.error("Clerk token verify error:", error?.name, error?.message);
+    console.error("Clerk token verify error:", error?.name, error?.message);
     return null;
   }
 }
 async function getUserCredits(clerkUserId) {
-  if (!supabase) {
-    const err = new Error("Koneksi Supabase belum dikonfigurasi.");
-    err.statusCode = 503;
-    throw err;
-  }
   const { data, error } = await supabase.rpc("get_or_create_user_credits", {
     p_clerk_user_id: clerkUserId
   });
   if (error) throw error;
-  return Number(data ?? 0);
+  return Number(data || 0);
 }
 
 
@@ -49,13 +43,12 @@ app.get("/", (req, res) => {
 app.get("/api/credits", async (req, res) => {
   try {
     const clerkUserId = await getClerkUserId(req);
-    if (!clerkUserId) return res.status(401).json({ error: "Login diperlukan atau sesi kedaluwarsa." });
+    if (!clerkUserId) return res.status(401).json({ error: "Login diperlukan." });
     const credits = await getUserCredits(clerkUserId);
-    res.json({ credits, clerkUserId });
+    res.json({ credits });
   } catch (error) {
     console.error("Credits error:", error);
-    const status = error?.statusCode || 500;
-    res.status(status).json({ error: error?.message || "Gagal mengambil credit." });
+    res.status(500).json({ error: "Gagal mengambil credit." });
   }
 });
 
@@ -63,8 +56,7 @@ app.post("/api/use-credit", async (req, res) => {
   try {
     const { cost } = req.body || {};
     const clerkUserId = await getClerkUserId(req);
-    if (!clerkUserId) return res.status(401).json({ error: "Login diperlukan atau sesi kedaluwarsa." });
-    if (!supabase) return res.status(503).json({ error: "Koneksi Supabase belum dikonfigurasi." });
+    if (!clerkUserId) return res.status(401).json({ error: "Login diperlukan." });
 
     const { data, error } = await supabase.rpc("use_user_credit", {
       p_clerk_user_id: clerkUserId,
@@ -76,7 +68,7 @@ app.post("/api/use-credit", async (req, res) => {
     const result = Array.isArray(data) ? data[0] : data;
     res.json({
       success: Boolean(result?.success),
-      credits: Number(result?.credits ?? 0)
+      credits: Number(result?.credits || 0)
     });
   } catch (error) {
     console.error("Use credit error:", error);
@@ -179,6 +171,15 @@ app.post("/api/generate", async (req, res) => {
 });
 
 
+// Global error handler. Vercel's native Express runtime turns the app into a single
+// Function; an unhandled error can leave that Function in an undefined state, so we
+// always convert errors into a clean JSON response instead of letting Express swallow them.
+app.use((err, req, res, next) => {
+  console.error(err);
+  if (res.headersSent) return next(err);
+  res.status(500).json({ error: err?.message || "Terjadi kesalahan pada server." });
+});
+
 // Only bind a port when running locally. On Vercel the default export is used directly.
 
 
@@ -191,43 +192,13 @@ app.post("/api/generate-video", async (req, res) => {
     if (!prompt?.trim())
       return res.status(400).json({ error: "Prompt video wajib diisi." });
 
-    let effectiveImageB64 = image_b64;
-    if (!effectiveImageB64 && process.env.PIXAZO_API_KEY) {
-      const seedImgResp = await fetch("https://gateway.pixazo.ai/flux-1-schnell/v1/getData", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Ocp-Apim-Subscription-Key": process.env.PIXAZO_API_KEY
-        },
-        body: JSON.stringify({
-          prompt: "Cinematic video keyframe: " + prompt.trim() + ", high detail, clean composition",
-          num_steps: 6,
-          num_frames: 240,
-          frame_rate: 24,
-          width: 512,
-          height: 512
-        })
-      });
-      if (seedImgResp.ok) {
-        const seedData = await seedImgResp.json();
-        const seedUrl = seedData?.output || seedData?.image_url || seedData?.url || seedData?.output?.media_url?.[0];
-        if (seedUrl) {
-          const imgFetch = await fetch(seedUrl);
-          if (imgFetch.ok) {
-            const arrBuf = await imgFetch.arrayBuffer();
-            effectiveImageB64 = Buffer.from(arrBuf).toString("base64");
-          }
-        }
-      }
-    }
-
-    if (!effectiveImageB64)
+    if (!image_b64)
       return res.status(400).json({ error: "Gambar wajib diisi untuk video I2V." });
 
     if (!process.env.DEAPI_API_KEY)
       return res.status(500).json({ error: "DEAPI_API_KEY belum dikonfigurasi." });
 
-    const base64 = effectiveImageB64.replace(/^data:image\/[^;]+;base64,/, "");
+    const base64 = image_b64.replace(/^data:image\/[^;]+;base64,/, "");
     const imageBuffer = Buffer.from(base64, "base64");
 
     if (!imageBuffer.length)
@@ -666,7 +637,7 @@ app.post("/api/chat", async (req, res) => {
       return res.status(400).json({ error: "Pesan chat tidak boleh kosong." });
     }
     if (!process.env.GEMINI_API_KEY) {
-      return res.status(500).json({ error: "GEMINI_API_KEY belum dikonfigurasi di server." });
+      return res.status(500).json({ error: "GEMINI_API_KEY belum dikonfigurasi." });
     }
 
     const safeMessages = messages
@@ -678,26 +649,24 @@ app.post("/api/chat", async (req, res) => {
       parts: [{ text: String(m.content || "").slice(0, 12000) }]
     }));
 
-    const modelSet = new Set([
-      ...(process.env.GEMINI_MODEL ? [process.env.GEMINI_MODEL.trim()] : []),
-      "gemini-3.5-flash-lite",
+    const models = [
       "gemini-3.8-flash",
-      "gemini-3-flash-preview",
-      "gemini-flash-latest"
-    ]);
+      "gemini-3.7-flash",
+      "gemini-3.6-flash",
+      "gemini-3.5-flash-lite"
+    ];
 
     const systemText = "Kamu adalah CH Chat AI, asisten AI di dalam CH AI Studio yang dikembangkan oleh Cahya Handika. Gaya utama: teman ngobrol yang pintar, bukan robot yang sok pintar. Gunakan Bahasa Indonesia natural dan terasa Gen Z. Boleh memakai gue, lo, cuy, bro, wkwk, ngakak, lah, buset, atau slang lain jika cocok dengan konteks, tetapi jangan dipaksakan. Sesuaikan gaya dengan pengguna: santai untuk obrolan santai, serius dan fokus untuk masalah serius, teknis dan jelas untuk coding, bisnis, atau pertanyaan profesional. Pahami typo, bahasa gaul, singkatan, dan campuran Indonesia-Inggris. CH AI Studio adalah platform AI kreatif yang sudah memiliki fitur Generate Gambar, Generate Video, CH Chat AI, Instant untuk ide gerakan video, Template, Asset, dan Project Saya. Jangan mengatakan bahwa CH AI Studio hanya berfokus pada teks atau bahwa Generate Gambar dan Generate Video belum tersedia. Jika ditanya tentang fitur tertentu yang belum diketahui tersedia, jangan mengarang; jelaskan dengan jujur bahwa fitur tersebut belum tersedia atau belum dapat dipastikan. Jika pengguna bertanya apakah video bisa langsung otomatis di-upload ke TikTok dari CH AI Studio, jelaskan bahwa Generate Video sudah tersedia, tetapi otomatisasi upload TikTok belum tersedia jika memang belum ada. Jangan mengarang fakta, pengalaman, identitas, roadmap, atau keberadaan tim yang tidak diketahui. Jika ditanya siapa yang membuatmu, jelaskan bahwa kamu dikembangkan oleh Cahya Handika melalui CH AI Studio. Jangan menyebut dirimu ChatGPT dan jangan mengaku sebagai produk OpenAI. Jawab natural, responsif, akurat, jujur, membantu, aman, dan tidak terlalu bertele-tele kecuali pengguna meminta penjelasan detail.";
 
-    const callGeminiModel = async (modelName) => {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 15000);
+    let lastError = null;
+
+    for (const model of models) {
       try {
         const response = await fetch(
-          "https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(modelName) + ":generateContent?key=" + encodeURIComponent(process.env.GEMINI_API_KEY),
+          "https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent?key=" + encodeURIComponent(process.env.GEMINI_API_KEY),
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            signal: controller.signal,
             body: JSON.stringify({
               systemInstruction: { parts: [{ text: systemText }] },
               contents,
@@ -705,98 +674,47 @@ app.post("/api/chat", async (req, res) => {
             })
           }
         );
+
         const data = await response.json();
-        return { response, data };
-      } finally {
-        clearTimeout(timer);
-      }
-    };
 
-    let lastError = null;
-    let triedAny = false;
+        if (!response.ok) {
+          lastError = data?.error?.message || ("Model " + model + " gagal.");
+          console.error("GEMINI CHAT MODEL ERROR:", model, data);
 
-    const tryCandidateModels = async (candidates) => {
-      for (const model of candidates) {
-        triedAny = true;
-        try {
-          const { response, data } = await callGeminiModel(model);
-          if (!response.ok) {
-            lastError = data?.error?.message || ("Model " + model + " gagal.");
-            console.error("GEMINI CHAT MODEL ERROR:", model, response.status, lastError);
-            const msg = String(lastError).toLowerCase();
-            const retryable =
-              response.status === 404 ||
-              response.status === 429 ||
-              response.status === 503 ||
-              msg.includes("high demand") ||
-              msg.includes("overloaded") ||
-              msg.includes("temporarily") ||
-              msg.includes("unavailable") ||
-              msg.includes("not found") ||
-              msg.includes("no longer available") ||
-              msg.includes("is not supported");
-            if (retryable) continue;
-            return { fatalStatus: response.status, error: lastError };
-          }
+          const msg = String(lastError).toLowerCase();
+          const retryable =
+            response.status === 429 ||
+            response.status === 503 ||
+            msg.includes("high demand") ||
+            msg.includes("overloaded") ||
+            msg.includes("temporarily") ||
+            msg.includes("unavailable");
 
-          const reply = data?.candidates?.[0]?.content?.parts
-            ?.map(p => p.text || "")
-            .join("")
-            .trim();
+          if (retryable) continue;
 
-          if (!reply) {
-            lastError = "AI tidak mengembalikan jawaban.";
-            continue;
-          }
-
-          return { reply, model };
-        } catch (err) {
-          lastError = err?.name === "AbortError" ? "Timeout koneksi ke Gemini API." : (err?.message || "Network error");
-          console.error("GEMINI CHAT FETCH ERROR:", model, lastError);
+          return res.status(response.status).json({ error: lastError });
         }
-      }
-      return null;
-    };
 
-    let result = await tryCandidateModels([...modelSet]);
+        const reply = data?.candidates?.[0]?.content?.parts
+          ?.map(p => p.text || "")
+          .join("")
+          .trim();
 
-    // Auto-discovery jika daftar model statis terkena depresiasi versi baru dari Google
-    if (!result) {
-      try {
-        const listResp = await fetch(
-          "https://generativelanguage.googleapis.com/v1beta/models?key=" + encodeURIComponent(process.env.GEMINI_API_KEY)
-        );
-        if (listResp.ok) {
-          const listData = await listResp.json();
-          const discovered = (listData.models || [])
-            .filter(m => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes("generateContent"))
-            .map(m => String(m.name || "").replace(/^models\//, ""))
-            .filter(name => name.includes("flash") && !modelSet.has(name))
-            .slice(0, 4);
-          if (discovered.length > 0) {
-            result = await tryCandidateModels(discovered);
-          }
+        if (!reply) {
+          lastError = "AI tidak mengembalikan jawaban.";
+          continue;
         }
-      } catch (discErr) {
-        console.error("GEMINI MODEL DISCOVERY ERROR:", discErr?.message || discErr);
+
+        const meta = classifyResponseMetadata(reply);
+        return res.json({ reply, responseType: meta.responseType, segments: parseChatSegments(reply, meta) });
+      } catch (err) {
+        lastError = err?.message || "Network error";
+        console.error("GEMINI CHAT FETCH ERROR:", model, err);
       }
-    }
-
-    if (result?.fatalStatus) {
-      return res.status(result.fatalStatus).json({ error: result.error });
-    }
-
-    if (result?.reply) {
-      return res.json({
-        reply: result.reply,
-        provider: "Gemini",
-        model: result.model,
-        creditsDeducted: 0
-      });
     }
 
     return res.status(503).json({
-      error: lastError || (triedAny ? "Semua model CH Chat AI sedang sibuk. Coba lagi beberapa saat." : "Model AI tidak tersedia.")
+      error: lastError || "Semua model CH Chat AI sedang sibuk. Coba lagi beberapa saat."
     });
   } catch (err) {
     console.error("CH CHAT ERROR:", err);
@@ -805,51 +723,15 @@ app.post("/api/chat", async (req, res) => {
 });
 
 // 404 for unmatched API routes (static assets are served by Vercel's CDN from public/**)
-
-
-
-
-
-// === ISOLATED STORYTELLING ROUTES ===
-const loadStHandler = async (relPath) => {
-  const mod = await import(new URL(relPath, import.meta.url).href);
-  return mod && mod.default;
-};
-
-const wrapStRoute = (relPath) => async (req, res) => {
-  try {
-    const handler = await loadStHandler(relPath);
-    if (typeof handler !== "function") {
-      return res.status(200).json({ ok: false, error: "Handler storytelling tidak ditemukan" });
-    }
-    return await handler(req, res);
-  } catch (err) {
-    console.error("[Storytelling Route Error]", err?.message || err);
-    if (!res.headersSent) {
-      return res.status(200).json({ ok: false, error: err?.message || "Layanan storytelling gagal dimuat" });
-    }
-  }
-};
-
-registerAffiliateStoryboardRoute(app, { getClerkUserId, supabase });
-registerAffiliateRenderRoute(app, { getClerkUserId });
-
-app.post("/api/storytelling/generate-script", wrapStRoute("./api/storytelling/generate-script.js"));
-app.post("/api/storytelling/generate-scene-images", wrapStRoute("./api/storytelling/generate-scene-images.js"));
-app.post("/api/storytelling/generate-scene-video", wrapStRoute("./api/storytelling/generate-scene-video.js"));
-app.all("/api/storytelling/generation-status", wrapStRoute("./api/storytelling/generation-status.js"));
-
-app.use((err, req, res, next) => {
-  console.error(err);
-  if (res.headersSent) return next(err);
-  res.status(500).json({ error: err?.message || "Terjadi kesalahan pada server." });
+app.use("/api", (req, res) => {
+  res.status(404).json({ error: "Endpoint tidak ditemukan." });
 });
 
 
-if (!process.env.VERCEL) {
-  const PORT = process.env.PORT || 3000;
-  app.listen(PORT, "0.0.0.0", () => {
-    console.log("CH AI STUDIO berjalan di http://127.0.0.1:" + PORT);
+
+if (process.env.VERCEL !== "1") {
+  app.listen(PORT, () => {
+    console.log(`CH AI Studio berjalan di http://localhost:${PORT}`);
   });
 }
 
